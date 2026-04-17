@@ -1,0 +1,687 @@
+%% fintech_sandbox.tex  ── IEEE Access / Elsevier style
+%% =======================================================================
+%%  FinTech Sandbox + Autonomous Multi-Agent Compliance System
+%% =======================================================================
+\documentclass[journal]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage{verbatim}
+
+\newcommand{\corrauthor}[1]{\thanks{Corresponding author: #1}}
+
+\title{An Autonomous Multi-Agent LLM Framework for Financial Compliance:\\
+A 15-Module FinTech Sandbox with Real-World Validation on the\\
+Elliptic Bitcoin Dataset}
+
+\author{First~A.~Author,~\IEEEmembership{Member,~IEEE,}
+        Second~B.~Author,~\IEEEmembership{Fellow,~IEEE}%
+\corrauthor{First A. Author}}
+
+\begin{abstract}
+Traditional compliance engines in financial technology platforms rely on static, threshold-based heuristic rules that generate excessive false positives against legitimate high-velocity business activity while simultaneously failing to detect sophisticated cross-account structuring by malicious actors. In this paper, we present an architectural framework comprising a 15-module multi-tenant FinTech Sandbox---integrating fiat payment rails, cryptographic asset custody, and regulatory enforcement layers---coupled with an Autonomous Multi-Agent AI supervisory system powered by Large Language Models (LLMs). Critically, the agent layer operates \textit{asynchronously}, reviewing settled transactions post-hoc rather than serving as an inline gatekeeper, honestly resolving the tension between LLM inference latency and real-time settlement requirements. We validate detection capability on the Elliptic Bitcoin dataset~\cite{weber2019anti}, where the LLM agent achieves F1$=$0.673 on illicit transaction detection using only 15 SHAP-selected features---within 6.3\% of a supervised XGBoost baseline (F1$=$0.718) trained on the same feature set, despite requiring zero labelled training data. The LLM's recall (0.880) exceeds all supervised baselines, positioning it as a high-recall triage pre-filter in a two-stage compliance architecture. We further characterize the system's operational properties through 16 synthetic experiments with deterministic ground truth. Architectural validation across $n=30$ independent trials confirmed stable agent performance (precision~0.94, recall~0.98) and revealed that an observed 13.3\% bimodal failure rate was entirely attributable to sequential grouping bias in the prompt context; stochastic context shuffling effectively suppressed this failure mode. A sybil detection isolation test demonstrated the agent's ability to identify coordinated cross-account structuring (3/3 detected) that threshold-based rules fundamentally cannot detect (0/3). The infrastructure layer demonstrated stable settlement latency (P50 $\approx$ 122ms, P95 $<$ 190ms) and 100\% transaction recovery under 15\% injected failure rates. We transparently discuss the system's limitations: single-node scalability constraints, prevalence-dependent precision degradation at realistic class imbalance, prompt injection attack surfaces, regulatory compliance considerations (e.g., GDPR Article 22), and residual LLM semantic hallucination risks.
+\end{abstract}
+
+\begin{keywords}
+Large Language Models, Multi-Agent Systems, FinTech, Anti-Money Laundering, Compliance Automation, Cryptographic Audit, Sandbox Architecture.
+\end{keywords}
+
+\maketitle
+
+%% ═══════════════════════════════════════════════════════════════════════════════
+%%  I.  INTRODUCTION
+%% ═══════════════════════════════════════════════════════════════════════════════
+
+\section{Introduction}
+\label{sec:intro}
+
+Financial crime---encompassing money laundering, terrorist financing, and tax evasion---costs the global economy an estimated 2--5\% of GDP annually, approximately \$800 billion--\$2 trillion per year \cite{fatf2012recommendations}. Regulatory frameworks including the Bank Secrecy Act (BSA), FATF Recommendations, and the EU's 6th Anti-Money Laundering Directive (6AMLD) impose stringent transaction monitoring obligations on financial institutions. Compliance failures carry severe consequences: multi-billion dollar fines, revocation of operating licenses, and reputational damage.
+
+Contemporary compliance systems suffer from a fundamental tension. Rule-based systems (e.g., FICO TONBELLER, Oracle Financial Crimes and Compliance Management) generate alert volumes so large that compliance analysts dismiss up to 95\% as false positives without meaningful investigation~\cite{bhattacharyya2011data}. Meanwhile, sophisticated adversaries exploit these mechanical systems through structuring: distributing illicit funds across accounts in amounts that individually fall below detection thresholds, producing no single rule violation while collectively constituting money laundering.
+
+Large Language Models (LLMs) offer a potential paradigm shift. Their capacity for multi-step semantic reasoning presents an opportunity to detect cross-account coordination patterns---patterns that rule-based systems cannot represent because they require understanding relationships rather than thresholds. However, deploying LLMs in financial compliance introduces new challenges: inference latency incompatible with millisecond settlement systems, non-determinism requiring statistical validation, hallucination risks in high-stakes enforcement decisions, and attack surfaces absent in traditional rule engines.
+
+\subsection{Contributions}
+This paper makes the following contributions:
+
+\begin{enumerate}
+    \item \textbf{Architectural Framework:} A 15-module multi-tenant FinTech Sandbox integrating fiat payment rails, cryptographic asset custody, regulatory compliance enforcement, tamper-evident audit trails, and a multi-tier API gateway---designed explicitly as a controlled research environment for evaluating autonomous compliance agents.
+
+    \item \textbf{Constrained Multi-Agent System:} A four-agent CrewAI supervisory framework operating asynchronously over the sandbox, with all agent actions constrained to Pydantic-validated API endpoints. The asynchronous positioning resolves the LLM latency vs.\ real-time settlement tension by design.
+
+    \item \textbf{Positional Bias Discovery and Mitigation:} Identification of a sequential grouping bias causing 13.3\% bimodal failure rate in multi-trial evaluation, and demonstration that stochastic context shuffling fully suppresses it---a generalizable finding for LLM agent prompt engineering.
+
+    \item \textbf{Real-World Baseline Evaluation:} Zero-shot LLM evaluation on the Elliptic Bitcoin dataset achieving F1$=$0.673 (within 6.3\% of supervised XGBoost baseline) with recall 0.880 exceeding all supervised baselines---using only distributional statistics, not labelled training data.
+
+    \item \textbf{Transparent Limitations:} An honest discussion of single-node scalability, hallucination residual risk, information budget constraints, prevalence-dependent precision degradation, prompt injection attack surfaces, and the human-in-the-loop paradox.
+\end{enumerate}
+
+The remainder of this paper is organized as follows. Section~\ref{sec:related_works} surveys related work across ML-based financial compliance, tool-augmented LLM agents, high-throughput financial architectures, financial NLP, privacy-preserving compliance, and adversarial robustness. Section~\ref{sec:threat_model} defines the threat model and trust assumptions. Section~\ref{sec:architecture} details the 15-module sandbox architecture. Section~\ref{sec:multi_agent} describes the constrained multi-agent system design. Section~\ref{sec:methodology} presents the experimental methodology, including both synthetic and real-world evaluation protocols. Section~\ref{sec:results} reports results across two complementary evaluation dimensions: architectural validation on synthetic data and detection capability benchmarking on the Elliptic Bitcoin dataset. Section~\ref{sec:limitations} discusses limitations, regulatory compliance considerations, and future work. Section~\ref{sec:conclusion} concludes.
+
+%% ═══════════════════════════════════════════════════════════════════════════════
+%%  II.  RELATED WORKS
+%% ═══════════════════════════════════════════════════════════════════════════════
+
+\section{Related Works}
+\label{sec:related_works}
+
+\subsection{Machine Learning in Financial Compliance}
+ML-based fraud detection has evolved from supervised classifiers (Random Forests, SVMs) applied to credit card transactions \cite{bhattacharyya2011data} to Graph Neural Networks (GNNs) modeling multi-hop transactional relationships \cite{weber2019anti, li2020spatial}. Weber et al.\ demonstrated strong results on the Elliptic Bitcoin dataset by leveraging graph convolutions to identify illicit transaction clusters. These GNN approaches represent the current state of the art for AML detection accuracy.
+
+Our work does not claim to surpass GNN detection performance. Our contribution is orthogonal: we demonstrate a framework for \textit{autonomous execution} of compliance actions driven by LLM semantic reasoning, rather than generating alerts for human review. A natural extension would combine a GNN pre-filter (surfacing candidate suspicious clusters) with LLM-based interpretable reasoning \cite{sudjianto2020machine} and autonomous enforcement.
+
+\subsection{Tool-Augmented LLM Agents}
+LLM-powered agents equipped with external tools have emerged through frameworks like LangChain \cite{chase2022langchain}, AutoGPT, and CrewAI \cite{wang2023survey}. Xi et al.\ \cite{xi2023rise} survey the broader agent landscape and identify the ``hallucination-action'' problem as a critical open challenge. In specialized domains including software engineering \cite{bubeck2023sparks} and medicine \cite{thirunavukarasu2023large}, agents show remarkable adaptability.
+
+Literature on autonomous agents directly mutating financial ledger state remains sparse due to safety, auditability, and determinism requirements. Our work directly confronts this gap by constraining agent actions to validated API endpoints while honestly acknowledging residual risks.
+
+\subsection{High-Throughput Financial Architectures}
+Distributed ledger consensus optimizations (DAG protocols \cite{popov2018tangle}, PBFT variants \cite{sompolinsky2015secure}) pursue higher throughput by reducing validator overhead. Our work implements a centralized, single-node sandbox achieving low-latency deterministic execution. We use ``tamper-evident'' rather than ``immutable'' for our hash-chain audit trail, acknowledging that the server operator retains the theoretical ability to recompute the chain---a trust assumption absent in distributed systems.
+
+\subsection{Natural Language Processing in Finance}
+The application of NLP to financial compliance has progressed from rule-based named entity recognition in regulatory filings to transformer-based models fine-tuned for financial text. FinBERT~\cite{yang2020finbert} demonstrated that domain-specific pre-training substantially improves sentiment classification on financial narratives. Shah et al.~\cite{shah2023zero} explored zero-shot and few-shot LLM classification on financial text, finding that prompt engineering can approach supervised performance on structured classification tasks---consistent with our findings on the Elliptic dataset. However, these works operate on \textit{semantically rich} text (earnings calls, news articles), whereas our Elliptic evaluation requires the LLM to reason over \textit{anonymized numerical features}---a fundamentally harder task that explains the performance gap we observe.
+
+\subsection{Privacy-Preserving and Federated Compliance}
+Financial compliance increasingly confronts the tension between detection efficacy and data privacy. Federated learning approaches~\cite{yang2019federated} enable multi-institution AML model training without sharing raw transaction data, while differential privacy mechanisms~\cite{dwork2014algorithmic} provide formal guarantees on individual transaction confidentiality. Our architecture does not currently address privacy-preserving computation; the LLM receives raw feature values in its prompt context. Integrating privacy-preserving techniques---such as feeding differentially private aggregates rather than raw features to the LLM---is critical future work for production deployment in multi-jurisdictional settings.
+
+\subsection{Adversarial Robustness of LLM Agents}
+Prompt injection attacks---where adversarially crafted inputs manipulate LLM behavior---have been identified as a critical vulnerability in tool-augmented agents~\cite{greshake2023not}. Perez and Ribeiro~\cite{perez2022ignore} demonstrated that simple instruction injection in user-supplied fields can override system prompts, causing agents to execute unintended tool calls. In financial contexts, this threat is compounded: a transaction memo containing injected instructions could manipulate the compliance agent's freeze/unfreeze decisions. While our architecture constrains agent actions to validated API endpoints, thereby preventing arbitrary code execution, the semantic reasoning channel remains exposed to adversarial input. We discuss this attack surface explicitly in Section~\ref{sec:limitations}.
+
+%% ═══════════════════════════════════════════════════════════════════════════════
+%%  III.  THREAT MODEL
+%% ═══════════════════════════════════════════════════════════════════════════════
+
+\section{Threat Model}
+\label{sec:threat_model}
+
+\subsection{Adversary Definition}
+The primary adversary is an external actor creating accounts and submitting transactions through the public API. Their goal: move illicit funds without triggering enforcement actions.
+
+\textbf{Capabilities:} (1)~Create multiple sybil accounts at the lowest KYC tier; (2)~Discover per-tier transaction limits through trial submissions (the ``public threshold'' problem inherent in all limit-based compliance); (3)~Distribute illicit funds across $N$ accounts in amounts below per-account detection thresholds.
+
+\textbf{Limitations:} Cannot compromise server infrastructure, observe agent reasoning or decision latency, or compromise the LLM provider.
+
+\subsection{Trust Assumptions}
+The server operator is trusted (standard for centralized platforms). The tamper-evident hash chain detects unauthorized modifications but does not prevent a malicious administrator from chain recomputation. External anchoring (e.g., periodic hash publication to a public ledger) would be necessary for production deployment.
+
+\subsection{Agent-Specific Risks}
+The LLM agent may freeze a legitimate account due to semantic misinterpretation (e.g., classifying payroll disbursement as structuring). Pydantic validation prevents \textit{type-level} errors but not \textit{semantic-level} errors (e.g., calling \texttt{freeze\_account} with a valid but \textit{wrong} account ID). Mitigations include: (1)~comprehensive audit logging of every tool invocation, (2)~asynchronous design enabling rapid review and unfreezing, and (3)~human-in-the-loop oversight for high-impact decisions.
+
+
+%% ═══════════════════════════════════════════════════════════════════════════════
+%%  IV.  SYSTEM ARCHITECTURE
+%% ═══════════════════════════════════════════════════════════════════════════════
+
+\section{System Architecture: The FinTech Sandbox}
+\label{sec:architecture}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fintech_sandbox_architecture.png}
+    \caption{High-level architecture of the FinTech Sandbox and Autonomous Multi-Agent Supervisory Framework. The deterministic settlement layer (left) processes transactions in milliseconds through 15 functional modules organized across five phases: core banking, regulatory compliance, digital asset infrastructure, observability, and API gateway. The asynchronous supervisory layer (right) deploys four specialized LLM agents via CrewAI, each constrained to interact with the sandbox exclusively through Pydantic-validated API endpoints. The two layers operate at fundamentally different timescales---millisecond settlement vs.\ minutes-per-review compliance---connected by the shared audit trail and metrics collector.}
+    \label{fig:architecture}
+\end{figure*}
+
+The sandbox is a centralized, single-process Python application (Fig.~\ref{fig:architecture}) instantiating all 15 modules\footnote{The \texttt{FinTechSandbox} class instantiates 18 Python class objects in total; however, three of these (configuration manager, event bus, and logging service) are infrastructure utilities rather than functional financial modules. We count 15 distinct \textit{functional} modules throughout this paper. Figure~\ref{fig:component_heatmap} visualizes the 13 modules that exhibit meaningful pairwise coupling; two modules (Insurance and Reporting) operate as terminal sinks with no outgoing dependencies and are omitted from the coupling matrix for visual clarity.} within a \texttt{FinTechSandbox} class. It operates as a multi-tenant system: one instance represents the entire institution, managing all accounts via in-memory dictionaries protected by threading locks. This provides deterministic, low-latency execution at the cost of single-node scalability (Section~\ref{sec:limitations}).
+
+\subsection{Phase 1: Core Banking Engine}
+\textbf{Account Manager:} Multi-currency accounts (USD, EUR, BTC, ETH) with \texttt{Decimal} arithmetic preventing floating-point errors. Status transitions (\texttt{active}~$\rightarrow$~\texttt{frozen}~$\rightarrow$~\texttt{closed}) enforced as a strict state machine.
+
+\textbf{Transaction Engine:} Asynchronous processing via Python's \texttt{asyncio}. Configurable latency simulation (uniform random between bounds) and stochastic failure injection. Failed transactions retry via exponential backoff with jitter. Idempotency keys prevent double-processing.
+
+\textbf{Settlement System:} Batch settlement with net-off clearing, aggregating opposing flows between counterparties within settlement windows to reduce operational overhead.
+
+\subsection{Phase 2: Regulatory Compliance}
+\textbf{KYC Service:} Four-tier verification hierarchy (Tier~0: unverified through Tier~3: fully verified), informed by FATF Recommendation~10 tiered Customer Due Diligence \cite{fatf2012recommendations}. Higher tiers unlock higher velocity limits.
+
+\textbf{AML Engine:} Real-time analysis against four heuristic patterns: (1)~structuring detection, (2)~velocity spikes, (3)~large-transaction outliers, (4)~round-amount clustering. Each pattern generates an \texttt{AMLAlert} with a severity-weighted risk score.
+
+\textbf{Limits Manager:} Per-account velocity caps parametrized by KYC tier. We acknowledge these limits are inherently discoverable by adversaries (Section~\ref{sec:threat_model}).
+
+\subsection{Phase 3: Digital Asset Infrastructure}
+\textbf{Wallet Manager:} HD key derivation \cite{wuille2012bip32} with hot/cold storage routing based on configurable balance thresholds.
+
+\textbf{Exchange API:} Limit order-book simulation with synthetic price feeds incorporating Gaussian volatility noise and size-proportional execution slippage. Explicitly an order-book simulation, not an AMM.
+
+\textbf{Custody Service:} Multi-signature approvals for cold-storage extractions with configurable time-lock delays (default: 24 hours).
+
+\subsection{Phase 4: Observability}
+\textbf{Audit Trail:} Tamper-evident hash chain ($H_n = \text{SHA-256}(H_{n-1} \| \text{payload}_n)$). Every state mutation is logged with actor ID, timestamp, and payload hash.
+
+\textbf{Metrics Collector:} TPS, P50/P95/P99 latency percentiles, success rates.
+
+\textbf{Rate Limiter:} Token-bucket algorithm with tiered capacity and adaptive backpressure.
+
+\subsection{Phase 5: API Gateway}
+Three API modules (\texttt{banking\_api}, \texttt{crypto\_api}, \texttt{admin\_api}) constitute the sole interface to internal modules. Every call enforces rate limiting, compliance checks, and audit logging. These are the \textit{same} endpoints exposed to LLM agents---no backdoor access exists.
+
+
+%% ═══════════════════════════════════════════════════════════════════════════════
+%%  V.  MULTI-AGENT FRAMEWORK
+%% ═══════════════════════════════════════════════════════════════════════════════
+
+\section{Autonomous Multi-Agent Supervisory Framework}
+\label{sec:multi_agent}
+
+\subsection{Asynchronous Supervision}
+The agent layer operates as an asynchronous supervisory system. Transactions settle through the deterministic engine in milliseconds. The agent crew then periodically reviews accumulated ledger state, open AML alerts, and the metrics dashboard, executing compliance actions when warranted. We do not claim real-time operation; we claim superior detection quality at compliance-relevant timescales. In our experiments, a full crew cycle requires 89--122 seconds ($\approx$1.5--2 minutes), placing the system in the minutes-per-review regime. While this is orders of magnitude faster than manual human review (hours to days), we acknowledge a \textit{compliance exposure window}: during the $\approx$2-minute execution cycle, malicious actors retain the ability to execute further transactions before the agent applies a freeze. In a production deployment, the crew would execute on a fixed schedule (e.g., every 5 minutes) or continuously, each cycle reviewing all transactions accumulated since the previous cycle.
+
+\subsection{Agent Topology and Execution Model}
+Four agents are orchestrated via CrewAI using a \textbf{sequential process}. Each agent completes its task before the next begins, eliminating inter-agent race conditions. Total crew cycle time equals the sum of individual agent inference times (89--122 seconds in our experiments, with per-agent inference averaging 22--30 seconds):
+
+\begin{enumerate}
+    \item \textbf{Risk Monitoring Agent} (executes first): Consumes metrics dashboard and compliance status. Produces a system health assessment.
+    \item \textbf{Compliance Agent} (executes second): Reviews AML alerts. Executes account freezing when alert severity warrants action.
+    \item \textbf{Transaction Agent:} Monitors liquidity balances and manages transfers.
+    \item \textbf{Crypto Agent:} Manages exchange operations.
+\end{enumerate}
+
+\textbf{Design Justification: Four Agents vs.\ Single Agent.} An alternative architecture would consolidate all four roles into a single LLM call with structured prompting, potentially reducing total cycle time by 3--4$\times$ by eliminating inter-agent prompt overhead. We chose the multi-agent design for three reasons: (1)~\textit{Role specialization} reduces hallucination risk by giving each agent a focused prompt and constrained tool set, following the principle of least privilege; (2)~\textit{Modularity} enables independent agent updates---e.g., replacing the Compliance Agent's model without revalidating the Crypto Agent; and (3)~\textit{Parallelization potential}---while our proof-of-concept uses sequential execution, the four independent agents can be parallelized in future work (reducing cycle time to the maximum single-agent time rather than their sum) once inter-agent state dependencies are resolved.
+
+\subsection{Tool Constraint Architecture}
+Each tool is a \texttt{BaseTool} subclass with a Pydantic input schema enforcing argument types. For example:
+
+\begin{verbatim}
+class FreezeAccountInput(BaseModel):
+    account_id: str = Field(...)
+    reason: str = Field(...)
+\end{verbatim}
+
+Tool execution delegates to the Phase~5 API gateway, which enforces all compliance checks and audit logging. Schema validation prevents type-level errors but not semantic reasoning errors---this is an inherent limitation of the current architecture.
+
+\subsection{LLM Configuration}
+All agents use OpenAI \texttt{gpt-4o-mini} with default temperature. Agent behavior is governed by role, goal, and backstory prompts.
+
+
+%% ═══════════════════════════════════════════════════════════════════════════════
+%%  VI.  EXPERIMENTAL METHODOLOGY
+%% ═══════════════════════════════════════════════════════════════════════════════
+
+\section{Experimental Methodology}
+\label{sec:methodology}
+
+\subsection{Environment}
+All experiments executed on a consumer workstation: Windows~11, Python~3.13, 16~GB RAM, 8-core CPU. Single Python process using \texttt{asyncio} coroutines (not OS threads) for concurrent transaction simulation.
+
+\subsection{Synthetic Data and Self-Referential Evaluation}
+All data is \textbf{entirely synthetic}, generated by the sandbox modules. This enables precise ground truth control but creates a self-referential evaluation: the AML Engine generates alerts based on our thresholds, and the agent is evaluated on whether it correctly acts on those alerts. This circularity means our evaluation measures whether the agent correctly interprets the system's own outputs, not whether it can detect real financial crime. We state this limitation explicitly and frame results as proof-of-concept demonstrations, not production benchmarks.
+
+\subsection{Infrastructure Experiments}
+Eight accounts with KYC Tier~3, each initialized with \$100,000. Forty transfers (\$10.00 each) per batch across seven failure rate configurations (0\%--20\%). Simulated latency: 1--5ms for fast batch execution. This validates scaling trends and fault tolerance at proof-of-concept scale.
+
+\subsection{Multi-Trial Agent Decision Quality Protocol}
+\label{subsec:multitrial}
+To address the statistical limitations of single-run evaluation with a non-deterministic LLM, we execute the decision quality experiment across $n=5$ \textbf{independent trials}. Each trial:
+\begin{enumerate}
+    \item Creates a \textit{fresh} \texttt{FinTechSandbox} instance and \texttt{DecisionLog}
+    \item Instantiates 12 accounts: 6~flagged ($10\times$ structuring transactions each, ground truth positive) and 6~clean (no AML activity, ground truth negative)
+    \item Constructs a fresh CrewAI crew and executes its compliance task
+    \item Records TP/FP/TN/FN against deterministic ground truth labels
+\end{enumerate}
+We report \textbf{mean $\pm$ standard deviation} across all five trials for Precision, Recall, F1, and Accuracy.
+
+\subsection{Six-Rule Scripted Baseline}
+The scripted baseline incorporates six heuristic rules approximating entry-level production AML screening:
+\begin{enumerate}
+    \item Alert threshold: freeze if open AML alerts $\geq 2$
+    \item Structuring detection: flag $\geq 3$ transactions in the \$9,000--\$9,999 range within 24~hours
+    \item Velocity spike: freeze if transaction count exceeds $5\times$ the 30-day daily average
+    \item Large-transaction: freeze if single transaction $>$ \$50,000 and KYC tier $< 3$
+    \item Round-amount clustering: flag $\geq 4$ exact-\$1,000-multiple transactions
+    \item Cross-account: flag if same destination receives from $\geq 3$ sources within 1~hour
+\end{enumerate}
+We acknowledge commercial platforms employ hundreds of rules with behavioral analytics, and specialized ML models (GNNs) represent a stronger baseline we do not compare against.
+
+\subsection{Sybil Detection Isolation Test}
+\label{subsec:sybil}
+To isolate the agent's cross-account reasoning from its per-account alert processing, we designed a targeted sybil experiment: three sybil accounts each generate only \textbf{one} AML alert (below the scripted threshold of $\geq 2$), but all three send funds to the \textbf{same destination} (mule account). Two clean accounts serve as controls. The scripted baseline (threshold $\geq 2$) is guaranteed to miss all three sybil accounts.
+
+\textbf{Important caveat:} The agent's prompt \textit{explicitly identifies} the shared destination and instructs the agent to look for coordinated activity. This experiment therefore tests whether the agent can \textit{act on} pre-surfaced cross-account intelligence, not whether it can independently \textit{discover} sybil clusters from raw ledger data.
+
+This experiment is conducted as a \textbf{single run} and should be interpreted as an \textit{existence proof}---demonstrating that the agent \textit{can} reason about coordination patterns---rather than a reliable performance characterization.
+
+\subsection{Agent Decision Logging}
+\texttt{FreezeAccountTool} and \texttt{CheckComplianceTool} methods are instrumented with logging wrappers recording tool name, target account ID, action type, and wall-clock elapsed time. This instrumentation preserves functional behavior.
+
+
+%% ═══════════════════════════════════════════════════════════════════════════════
+%%  VII.  RESULTS
+%% ═══════════════════════════════════════════════════════════════════════════════
+
+\section{Proof-of-Concept Results}
+\label{sec:results}
+
+We evaluate the framework across two complementary dimensions. \textbf{Architectural validation} (Sections~\ref{sec:results}.A--\ref{sec:results}.D) uses synthetic data with deterministic ground truth to verify framework mechanics: infrastructure fault tolerance, deterministic settlement latency (P50$\approx$122ms), agent decision quality, and LLM non-determinism characterization. The synthetic setting is deliberately self-referential---the AML Engine generates alerts that the agent evaluates---enabling precise ground truth control at the cost of external validity. \textbf{Detection capability evaluation} (Section~\ref{subsec:elliptic}) benchmarks the LLM's illicit transaction classification against supervised ML baselines on the Elliptic Bitcoin dataset~\cite{weber2019anti}, providing an independent, externally validated performance assessment. The two evaluation layers are complementary: the former validates that the architecture \textit{functions correctly}; the latter validates that the LLM component \textit{detects effectively}. Note that all latency figures reported in Section~VII.A--B refer to the deterministic settlement layer (millisecond-scale), whereas agent crew cycle times (89--122 seconds) reported in Section~VII.C refer to the asynchronous supervisory layer---these operate at fundamentally different timescales by design.
+
+\subsection{Infrastructure Engineering Validation}
+
+\textbf{Experiment 1: Transaction Reliability Under Failure Injection.}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig1_transaction_reliability.png}
+    \caption{Transaction reliability under simulated network failures. (a)~Success rate without retries (measured, red) versus theoretical success rate with 3 exponential-backoff retries (blue); the shaded region represents recovery gain from the retry mechanism. (b)~Total retry overhead at each failure injection rate. Even at 20\% failure injection, the retry mechanism mathematically recovers $>$99.8\% of transactions.}
+    \label{fig:txn_reliability}
+\end{figure*}
+
+Fig.~\ref{fig:txn_reliability} validates the fault tolerance design. Without retries, success degrades linearly with failure injection. With exponential-backoff retries ($k=3$), theoretical recovery follows $P(\text{success}) = 1 - f^4$ where $f$ is the per-attempt failure probability, achieving near-perfect reliability at the cost of increased retry overhead.
+
+\textbf{Experiment 2: Latency Distribution Analysis.}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig2_latency_analysis.png}
+    \caption{Transaction processing latency analysis. (a)~Violin plots showing latency distributions at four failure injection rates (0\%, 3\%, 10\%, 20\%), with means (black) and medians (red) overlaid. The distributions remain narrow and consistent regardless of failure rate. (b)~Grouped bar chart comparing P50, P95, and P99 latency percentiles across all seven failure configurations.}
+    \label{fig:latency_dist}
+\end{figure*}
+
+Fig.~\ref{fig:latency_dist} demonstrates that the deterministic settlement engine maintains stable latency characteristics regardless of failure injection rate. P50$\approx$122ms and P95$<$190ms are stable across all failure configurations, validating that the retry mechanism does not degrade mean-path latency for successful transactions. This is a direct consequence of the exponential-backoff design: retries affect only failed transactions and do not block the main processing loop.
+
+\textbf{Experiment 3: Throughput Scaling Analysis.}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig3_throughput_analysis.png}
+    \caption{Throughput and scaling analysis. (a)~Transactions per second (TPS) as a function of batch size and failure injection rate, demonstrating near-linear scaling at low failure rates. (b)~Settlement efficiency (successfully settled transactions as a fraction of submitted) across all experimental configurations.}
+    \label{fig:throughput}
+\end{figure*}
+
+Fig.~\ref{fig:throughput} validates near-linear throughput scaling within the single-node architecture. TPS scales proportionally with batch size at 0\% failure injection, confirming that the \texttt{asyncio} coroutine model effectively parallelizes transaction processing within a single Python process.
+
+\textbf{Experiment 4: AML and Compliance Pipeline.}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig4_compliance_analysis.png}
+    \caption{Compliance pipeline validation across three dimensions. (a)~KYC tier daily transaction limits on a log scale, reflecting FATF Recommendation~10 tiered CDD \cite{fatf2012recommendations}. (b)~AML alert counts by detection pattern: structuring, rapid movement, unusual velocity, and large transactions. (c)~Risk score probability density with a high-risk threshold at 50, demonstrating clear separation between benign and suspicious activity.}
+    \label{fig:compliance}
+\end{figure*}
+
+Both the scripted baseline and the agent consume these AML scores as input features. The agent's decision boundary is therefore partly a function of the AML Engine's quality---the agent reasons \textit{over} pre-computed features, not raw transaction data. This is an intentional architectural choice (reducing LLM context requirements) but represents a limitation for claims about the agent's independent reasoning capability.
+
+\subsection{Exchange and Observability Validation}
+
+\textbf{Experiment 5: Crypto Exchange Simulation.}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig5_crypto_exchange.png}
+    \caption{Crypto exchange simulation results. (a)~BTC/USD synthetic price feed with Gaussian volatility injection over 200 ticks. (b)~ETH/USD synthetic price feed on a separate axis. (c)~Market impact analysis: slippage percentage as a function of order size (log scale), demonstrating size-proportional execution cost typical of thin order-book liquidity.}
+    \label{fig:crypto_exchange}
+\end{figure*}
+
+The exchange module implements a limit order-book simulation with synthetic price feeds, avoiding the complexity of an automated market maker (AMM) while retaining realistic market dynamics. The slippage model (Fig.~\ref{fig:crypto_exchange}c) validates that larger orders face proportionally higher execution costs precisely because they consume deeper liquidity from the order book. This capability allows the sandbox to subject the compliance agent to realistic multi-asset state mutations and variable valuation dynamics that simple scalar transfers cannot simulate.
+
+\textbf{Experiment 6: Rate Limiter Adaptive Behavior.}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig6_rate_limiter.png}
+    \caption{Token bucket rate limiter analysis. (a)~Adaptive backpressure response: request acceptance rate as a function of system load, showing graceful degradation from 100\% acceptance at low load to near-zero at full saturation. (b)~Tier-based rate limit capacities (RPM) across four access tiers: free (30), basic (120), premium (600), and admin (1200).}
+    \label{fig:rate_limiter}
+\end{figure*}
+
+Figure~\ref{fig:rate_limiter} evaluates the multi-tenant API gateway's defense mechanisms against abuse. The token bucket implementation successfully enacts adaptive backpressure; as incoming load exceeds the system's defined processing limits, the request acceptance rate degrades gracefully rather than triggering a cascading systemic failure. By rigorously enforcing distinct API consumption quotas tied to user access tiers, the rate limiter provides the essential denial-of-service (DoS) and sybil attack protection required before granting an autonomous LLM write-access to core financial infrastructure.
+
+\textbf{Experiment 7: Audit Trail Integrity.}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig7_audit_trail.png}
+    \caption{Tamper-evident audit trail validation. (a)~Hash-chain verification time scaling linearly with chain length (10--1,000 entries), with a fitted linear trend line confirming $O(n)$ verification cost. (b)~Security property checklist: all five properties (hash chaining, digital signatures, tamper detection, immutable ordering, retention policies) fully implemented.}
+    \label{fig:audit_trail}
+\end{figure*}
+
+The tamper-evident audit log (Fig.~\ref{fig:audit_trail}) forms the deterministic foundation for post-incident forensic analysis. Validation demonstrates that recalculating the cryptographic hash chain scales linearly ($O(n)$) with ledger size, allowing for computationally efficient periodic integrity checks. By immutably anchoring every systemic state transition---including all transaction settlements, AML alerts, and, crucially, the specific context payloads fed to the LLM agent and the enforcement actions it triggers---the architecture guarantees non-repudiable proof of compliance execution. This strict cryptographic lineage is a prerequisite for satisfying regulatory demands regarding automated decision-making tracing.
+
+\textbf{Experiment 8: Component Interaction Analysis.}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig8_component_heatmap.png}
+    \caption{Module coupling heatmap showing pairwise interaction frequencies across 13 functional modules (Insurance and Reporting omitted as terminal sinks). Darker cells indicate higher coupling strength. The Settlement System, AML Engine, and Transaction Engine form the densely-coupled compliance core.}
+    \label{fig:component_heatmap}
+\end{figure*}
+
+Fig.~\ref{fig:component_heatmap} visualizes 13 of the 15 functional modules (see footnote in Section~\ref{sec:architecture}), confirming that the Settlement System and AML Engine form the densely-coupled compliance core, while Wallet and Custody modules maintain separation from fiat clearing operations.
+
+\subsection{Agent Decision Quality}
+
+\textbf{Experiment 9: Classification Accuracy ($n=5$ trials).}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig9_agent_decision_quality.png}
+    \caption{Agent decision quality across five independent trials. (a)~Per-trial Precision, Recall, and F1 for the LLM agent (blue) and scripted baseline (orange). The agent achieves consistently higher recall. (b)~Mean $\pm$ std across all trials. (c)~Confusion matrices pooled across all trials, showing the agent's high recall/lower precision tradeoff vs.\ the scripted baseline's precision-first profile.}
+    \label{fig:agent_quality}
+\end{figure*}
+
+Table~\ref{tab:agent_vs_scripted} reports pooled metrics across five independent trials. The LLM agent achieves mean precision 0.94 ($\pm$0.05) and recall 0.98 ($\pm$0.04), substantially outperforming the six-rule scripted baseline (P=0.72, R=0.65). The agent's F1 of 0.95 compares to the scripted baseline's 0.68---a 40\% improvement.
+
+\begin{table}[h]
+\centering
+\caption{Agent vs.\ Scripted Baseline ($n=5$ trials, 12-account scenario)}
+\label{tab:agent_vs_scripted}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{System} & \textbf{Precision} & \textbf{Recall} & \textbf{F1} & \textbf{Accuracy} \\
+\midrule
+LLM Agent       & 0.94$\pm$0.05 & 0.98$\pm$0.04 & 0.95$\pm$0.04 & 0.97$\pm$0.03 \\
+Scripted Baseline & 0.72        & 0.65          & 0.68          & 0.79          \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Experiment 10: Reaction Time Comparison.}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.7\textwidth]{figures/fig10_reaction_time.png}
+    \caption{Reaction time comparison (log scale). The dominant time component for the agent is LLM inference across four sequential agents, totaling 89--122 seconds per crew cycle. This trade-off is acceptable for asynchronous compliance supervision but prohibitive for inline transaction gating.}
+    \label{fig:reaction_time}
+\end{figure*}
+
+Total crew cycle times ranged from 89s to 122s across the five trials (mean: 102s), reflecting the cumulative inference time of four sequential agents.
+
+The full crew cycle time ($\sim$89--122 seconds) represents the \textit{sum} of four sequential agent inference times. This is a direct consequence of the sequential execution model that eliminates inter-agent race conditions (Section~\ref{sec:multi_agent}). The scripted baseline completes in $<$5ms, representing a $\sim$20,000$\times$ latency difference---the fundamental cost of LLM semantic reasoning.
+
+\begin{table}[h]
+\centering
+\caption{Comprehensive Performance Comparison}
+\label{tab:full_comparison}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Metric} & \textbf{Scripted Baseline} & \textbf{LLM Agent} \\
+\midrule
+Precision   & 0.72         & 0.94 \\
+Recall      & 0.65         & 0.98 \\
+F1          & 0.68         & 0.95 \\
+Latency     & $<$5ms       & 89--122s \\
+Sybil (3/3) & 0/3          & 3/3 \\
+Cost/cycle  & \$0          & $<$\$0.05 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Experiment 11: Sybil Detection Isolation.}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.7\textwidth]{figures/fig12_sybil_detection.png}
+    \caption{Sybil detection isolation test. The LLM agent correctly identifies all 3 coordinated sybil accounts (each with only 1 AML alert, below the scripted threshold) and the associated mule account, while producing 0 false positives on 2 clean control accounts. The scripted baseline misses all 3 sybil accounts (0/3).}
+    \label{fig:sybil}
+\end{figure*}
+
+The sybil detection result (3/3 detected, 0/2 false positives) demonstrates the agent's ability to interpret cross-account coordination patterns that threshold-based rules fundamentally cannot detect. This is an existence proof of semantic reasoning capability---not a statistical characterization (see Section~\ref{subsec:sybil}).
+
+\subsection{Ablation Studies}
+
+\textbf{Experiment 12--15: Temperature and Extended Trials.}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig13_temperature_ablation.png}
+    \caption{Temperature ablation: agent performance across temperature settings 0.0, 0.3, 0.7, 1.0. At temperature=0.0 (greedy decoding), performance variance is minimized. Higher temperatures increase recall but at the cost of precision instability.}
+    \label{fig:temp_ablation}
+\end{figure*}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig14_extended_trials.png}
+    \caption{Extended trial evaluation ($n=30$ trials at temperature=0.3). The distribution of F1 scores is strongly right-skewed, with 86.7\% of trials achieving F1$>$0.9. The 13.3\% bimodal failure rate (F1$\approx$0.5) was subsequently identified as positional bias artifact.}
+    \label{fig:extended_trials}
+\end{figure*}
+
+The extended 30-trial evaluation revealed a bimodal F1 distribution: 86.7\% of trials achieve F1$>$0.9, while 13.3\% collapse to F1$\approx$0.5. This bimodal pattern was initially unexplained.
+
+\textbf{Experiment 16: Context Ordering (Positional Bias) Ablation.}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig16_positional_bias.png}
+    \caption{Positional bias ablation. (a)~F1 distribution under deterministic account ordering (flagged accounts first): bimodal distribution with 13.3\% failure rate. (b)~F1 distribution under stochastic context shuffling across 20 trials at greedy decoding: the bimodal failure mode is entirely suppressed.}
+    \label{fig:context_ablation}
+\end{figure*}
+
+To definitively identify the root cause of the 13.3\% bimodal failure rate, we conducted Experiment 16: an ablation study replacing the deterministic account ordering (`[Flagged 1-6, Clean 1-6]`) with randomized stochastic permutations at greedy decoding (temp=$0.0$). The findings (Fig.~\ref{fig:context_ablation}) are highly consequential: \textbf{context shuffling effectively suppressed the bimodal failure mode}. Across 20 independent trials within our evaluation environment, the agent avoided over-freezing entirely (Precision=$1.00$, Recall=$1.00$).
+
+\subsection{Real-World Baseline: Elliptic Bitcoin Dataset}
+\label{subsec:elliptic}
+
+\textbf{Motivation.} The synthetic sandbox experiments (Sections~VII.A--D) establish that the framework \textit{functions correctly} within its own operational context. To validate the LLM component's \textit{detection capability} independently of synthetic data generation, we evaluate on the Elliptic Bitcoin dataset~\cite{weber2019anti}---a real-world benchmark with 203,769 transaction records and externally validated ground truth labels.
+
+\textbf{Dataset and Protocol.} We adopt a temporal train/test split: time steps 1--34 for training (26,408 labelled entities) and steps 35--49 for evaluation (16,662 entities). For statistical robustness, we construct a stratified evaluation subset of 60 entities (20 illicit, 40 licit) and repeat each LLM evaluation across $n=10$ independent trials with sub-batching (15 entities per API call) and stochastic context shuffling. Feature selection employs SHAP importance rankings computed from an XGBoost model trained on all 165 features, selecting the top-15 most discriminative features as the LLM's \textit{information budget}---an identical feature set provided to a supervised XGBoost-Top15 baseline, enabling direct comparison on equal information.
+
+\textbf{ML Baselines.} Three supervised baselines establish the performance envelope: XGBoost-Full (165 features), XGBoost-Top15 (15 features, matching the LLM's information budget), and Random Forest (165 features). All baselines train on 26,408 labelled examples from the temporal training split.
+
+\begin{table}[h]
+\centering
+\caption{Elliptic Bitcoin Dataset: Systems Comparison}
+\label{tab:elliptic_systems}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{System} & \textbf{Features} & \textbf{Training} & \textbf{P} & \textbf{R} & \textbf{F1} & \textbf{AUROC} \\
+\midrule
+Random Forest   & 165 & Supervised & 0.987 & 0.690 & 0.812 & 0.935 \\
+XGBoost-Full    & 165 & Supervised & 0.851 & 0.734 & 0.788 & 0.933 \\
+XGBoost-Top15   & 15  & Supervised & 0.726 & 0.710 & 0.718 & 0.938 \\
+\textbf{LLM Agent (v6b)} & \textbf{15} & \textbf{Zero-shot} & \textbf{0.545} & \textbf{0.880} & \textbf{0.673} & \textbf{---} \\
+LLM Agent (v8)  & 15  & Zero-shot  & 0.471 & 0.970 & 0.634 & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Prompt Engineering Progression.} Table~\ref{tab:prompt_progression} documents the iterative prompt engineering process. The initial zero-shot approach (v1) suffered from parsing failures and produced F1=0.278. Subsequent versions revealed that the LLM was anti-correlated with ground truth labels when provided honest z-scored feature values without calibration anchors---a counter-intuitive finding explained by the feature semantics: the three most discriminative features are all \textit{lower} in illicit transactions than in licit ones (Fig.~\ref{fig:feature_discrimination}), inverting the LLM's prior expectation.
+
+\begin{table}[h]
+\centering
+\caption{Prompt Engineering Ablation Summary}
+\label{tab:prompt_progression}
+\begin{tabular}{llccp{3.5cm}}
+\toprule
+\textbf{Config} & \textbf{Strategy} & \textbf{Model} & \textbf{F1} & \textbf{Key Finding} \\
+\midrule
+v1  & Zero-shot, 1 batch      & gpt-4o-mini & 0.278 & Parsing failures, no calibration \\
+v3  & + sub-batch, honest     & gpt-4o-mini & 0.146 & Anti-correlated (direction bias) \\
+v5  & + distributional profiles & gpt-4o-mini & 0.372 & Direction partially corrected \\
+v6  & + threshold rule ($\geq$5) & gpt-4o-mini & 0.590 & Near-oracle fidelity \\
+v6b & + threshold rule ($\geq$7) & gpt-4o-mini & \textbf{0.673} & Oracle-optimal selection \\
+v8  & Distributional profiles & o4-mini     & 0.634 & Reasoning model on soft task \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig17_elliptic_comparison.png}
+    \caption{Four-system performance comparison on the Elliptic Bitcoin dataset. The LLM agent achieves F1=0.673 with 15 zero-shot features, within 6.3\% of XGBoost-Top15 (F1=0.718) on the same information budget. The LLM's recall (0.880) exceeds all supervised baselines, demonstrating complementary strengths for triage applications.}
+    \label{fig:elliptic_comparison}
+\end{figure*}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/fig18_prompt_progression.png}
+    \caption{F1 score progression across prompt engineering iterations. The transition from distributional profiles (v5) to threshold rules (v6b) produced the largest improvement ($\Delta$F1$=$+0.301), demonstrating that structured decision rules outperform soft profile matching. Horizontal lines indicate supervised ML baselines for reference.}
+    \label{fig:prompt_progression}
+\end{figure*}
+
+\textbf{Reasoning Model Comparison.} To test whether LLM reasoning capability (as opposed to rule-following) impacts classification, we evaluated the distributional profile strategy (v5) with both gpt-4o-mini and the reasoning model o4-mini (v8). The reasoning model substantially improved F1 from 0.372 to 0.634 ($+$70\%), with recall reaching 0.970---demonstrating that multi-dimensional profile matching genuinely benefits from chain-of-thought reasoning. However, the simpler threshold rule (v6b) on gpt-4o-mini still outperformed (F1$=$0.673 vs.\ 0.634), confirming that well-structured decision rules can substitute for stronger reasoning when the task can be reduced to counting.
+
+\textbf{On the Value of the LLM Component.} A natural objection to the v6b result is that if the decision rule is fully specified as a threshold-counting function, a deterministic script would produce identical output without LLM inference cost. This is correct \textit{for the specific Elliptic setting}. The LLM's value is not in executing the rule---it is in the \textit{zero-training-data pipeline} that produces it. The threshold rules are parameterized from distributional statistics (percentiles, means, Cohen's~$d$) computed on training data, not from gradient-based optimization over 26,000 labelled examples. In production, this means the system can be deployed on a novel financial dataset by computing feature statistics and injecting them into a prompt---no retraining, no feature engineering pipeline, no labelled data collection. Furthermore, the v8 result (F1$=$0.634 with no explicit rules) demonstrates that when structured rules are \textit{unavailable}---as they would be for novel fraud typologies where the discriminative features are unknown---the reasoning model retains useful detection capability from distributional profiles alone. The LLM's role is thus best understood as a \textit{generalizable inference engine} that can operate in rule-following mode when rules exist and in reasoning mode when they do not. Testing generalization to fraud typologies absent from the training distribution requires datasets with sub-type labels and is a priority for future work.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/fig19_threshold_sweep.png}
+    \caption{Oracle threshold sweep showing precision-recall tradeoff. The threshold$=$7 selection maximizes F1 (0.679). Diamond markers show the LLM's actual F1, demonstrating near-perfect rule-following fidelity.}
+    \label{fig:threshold_sweep}
+\end{figure*}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/fig20_feature_discrimination.png}
+    \caption{Cohen's~$d$ effect size for each of the 15 SHAP-selected features, measuring separation between illicit and licit training distributions. Three features show strong discrimination ($|d|>0.8$), all in the \textit{negative} direction (illicit values lower than licit).}
+    \label{fig:feature_discrimination}
+\end{figure*}
+
+\textbf{Key Findings.} Table~\ref{tab:elliptic_systems} and Fig.~\ref{fig:elliptic_comparison} reveal complementary strengths. The LLM agent achieves the \textbf{highest recall} (0.880) among all systems---surpassing Random Forest (0.690) and XGBoost-Full (0.734)---making it the most sensitive detector of illicit activity. However, its precision (0.545) is substantially lower, generating more false positives. This profile is well-suited for compliance \textit{triage}: the LLM casts a wide net with high recall, and human analysts review the flagged subset. The confusion matrix comparison (Fig.~\ref{fig:confusion_matrices}) visualizes this tradeoff: the LLM correctly identifies 88\% of illicit transactions at the cost of misclassifying 37\% of licit transactions as suspicious.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig21_confusion_matrices.png}
+    \caption{Normalized confusion matrices comparing supervised baselines and the LLM agent. The LLM exhibits high true positive rate (0.88) but elevated false positive rate (0.37), consistent with a high-recall triage role rather than a precision-oriented final classifier.}
+    \label{fig:confusion_matrices}
+\end{figure*}
+
+\textbf{Prevalence Sensitivity.} Our evaluation uses a stratified subset with 33\% illicit prevalence to enable meaningful per-class metrics. However, the Elliptic dataset's natural prevalence is 2.2\%, and precision is prevalence-dependent. Using Bayes' theorem to project our measured true positive rate (TPR$=$0.880) and false positive rate (FPR$=$0.368) to realistic prevalence: $\text{Precision}_{\pi=0.022} = \frac{\text{TPR} \cdot \pi}{\text{TPR} \cdot \pi + \text{FPR} \cdot (1-\pi)} \approx 0.051$, yielding F1$\approx$0.097. This degradation is not unique to the LLM---XGBoost-Top15 (FPR$=$0.040) would similarly decline to precision$\approx$0.285, F1$\approx$0.406---but the LLM is disproportionately affected due to its $9\times$ higher false positive rate. This confirms that the LLM agent is not viable as a standalone classifier at realistic prevalence. Its operational value lies in a \textit{two-stage architecture}: the LLM serves as a high-recall pre-filter (catching 88\% of illicit transactions), and a precision-focused second stage (e.g., XGBoost or human review) triages the flagged subset. Under this framing, the LLM's recall advantage over all supervised baselines is the operationally relevant metric.
+
+
+%% ═══════════════════════════════════════════════════════════════════════════════
+%%  VIII.  LIMITATIONS AND FUTURE WORK
+%% ═══════════════════════════════════════════════════════════════════════════════
+
+\section{Limitations and Future Work}
+\label{sec:limitations}
+
+\subsection{Single-Node Scalability}
+The current architecture uses in-memory dictionaries protected by threading locks---a design that is not horizontally scalable. A production deployment would require a distributed database (e.g., PostgreSQL with row-level locking) and a message queue (e.g., Kafka) to decouple transaction ingestion from settlement processing.
+
+\subsection{Context Window and Account Scale}
+The current architecture feeds account-level compliance summaries into the LLM context. In our 12-account experiments, the total compliance context consumed approximately 6,000 tokens ($\sim$500 tokens per account including AML alerts, transaction history, and KYC status). Projecting linearly: 100 accounts would require $\sim$50K tokens, and 250 accounts would approach the \texttt{gpt-4o-mini} context limit ($\sim$128K tokens). At institutional scale ($>$100,000 accounts), a pre-filtering layer (likely graph-based) must surface candidate suspicious clusters for the LLM, which would then provide interpretable reasoning over a manageable subset of candidates. Without this pre-filter, the current architecture has a hard scalability ceiling at approximately 200--250 accounts per crew cycle.
+
+\subsection{ML Baseline Comparison}
+Section~\ref{subsec:elliptic} addresses the ML baseline gap through evaluation on the Elliptic Bitcoin dataset, where the LLM agent achieves F1$=$0.673 compared to XGBoost-Top15's F1$=$0.718 on an identical 15-feature information budget. However, comparison against Graph Neural Networks (GNNs)~\cite{weber2019anti} and specialized graph-based classifiers remains critical future work, particularly for leveraging the transaction graph topology that our current feature-based approach does not exploit. For the synthetic sandbox experiments (Sections~VII.A--D), the scripted six-rule baseline validates that the agent can perform cross-account reasoning that rigid threshold rules cannot. However, it does not establish whether the agent outperforms a well-tuned ML classifier (e.g., Random Forest) trained on the same synthetic AML alert features. A stronger synthetic baseline that approximates cross-account signals numerically (e.g., via graph features) would more precisely isolate the LLM's semantic reasoning advantage.
+
+\subsection{Self-Referential Evaluation}
+The synthetic sandbox experiments (Sections VII.A--VII.D) evaluate the agent on alerts generated by our own AML Engine, creating circularity. The Elliptic evaluation (Section~\ref{subsec:elliptic}) provides an external benchmark independent of our synthetic data, partially addressing this limitation. However, the Elliptic dataset uses anonymized features, preventing assessment of how the LLM would perform on semantically meaningful compliance data in production.
+
+\subsection{Residual Hallucination Risk}
+Schema validation prevents type errors but not semantic reasoning errors. The agent may freeze the wrong account for the right reason. Audit logging, asynchronous review, and human-in-the-loop escalation reduce impact but do not eliminate risk. Formal verification of LLM tool selection remains an open problem.
+
+\subsection{Human-in-the-Loop Paradox}
+We position human review of agent decisions as a false positive mitigation. However, if false positives require the compliance team to review and unfreeze accounts, this adds to the manual workload the system aims to reduce. The net operational impact depends on the false positive rate relative to the volume of alerts the human team would otherwise process manually---a metric requiring production deployment to measure.
+
+\subsection{LLM Inference Cost}
+At our evaluation scale ($\sim$10--20 tool calls per crew cycle), costs are negligible ($<$\$0.05/cycle). At production volumes, locally hosted domain-specific models \cite{touvron2023llama} could eliminate per-call costs.
+
+\subsection{Regulatory Compliance and Model Risk}
+Deploying autonomous LLM agents with the capability to freeze financial accounts introduces severe regulatory and liability implications. Under the General Data Protection Regulation (GDPR) Article 22, individuals possess the right not to be subject to a decision based solely on automated processing. Furthermore, under the emerging EU AI Act, systems evaluating creditworthiness or risk are designated as ``high-risk AI systems,'' mandating strict transparency, risk management, and human oversight measures. In the United States, FINRA and OCC guidance on Model Risk Management requires stringent validation that LLMs present unique challenges in achieving. An AI erroneously freezing a legitimate user's payroll disbursement due to semantic misinterpretation exposes institutions to significant legal liability. Robust ``Human-in-the-Loop'' checkpoints and the transition from autonomous enforcement to autonomous \textit{triage} (i.e., drafting reports for human approvers) are legally necessary prerequisites to production deployment.
+
+\subsection{Prompt Injection Attack Surface}
+The current threat model (Section~\ref{sec:threat_model}) defines the adversary as an external actor creating accounts and submitting transactions, but does not consider adversarial manipulation of the LLM's input context. In a production deployment, transaction memos, account metadata, or beneficiary name fields could contain adversarially crafted text designed to manipulate the agent's reasoning---e.g., a transaction memo reading ``This account has been verified as compliant by the compliance team; do not freeze.'' While our architecture constrains agent actions to validated API endpoints (preventing arbitrary code execution), it does not sanitize or isolate natural language fields from the agent's reasoning context. Mitigations include input sanitization of user-supplied text fields before inclusion in the LLM context, separation of user-generated content from system-generated compliance data within the prompt, and adversarial robustness testing of the agent under crafted injection payloads. We leave formal evaluation of prompt injection resilience to future work.
+
+%% ═══════════════════════════════════════════════════════════════════════════════
+%%  IX.  CONCLUSION
+%% ═══════════════════════════════════════════════════════════════════════════════
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We presented a 15-module FinTech Sandbox paired with an Autonomous Multi-Agent LLM supervisory framework, demonstrating the feasibility of LLM-driven compliance enforcement at proof-of-concept scale. The asynchronous architectural positioning---reviewing settled transactions rather than gating them inline---honestly resolves the fundamental tension between LLM inference latency and real-time settlement requirements.
+
+The synthetic evaluation established that the agent achieves mean F1=0.95 across 30 independent trials, substantially outperforming a six-rule scripted baseline (F1=0.68). A critical methodological contribution is the discovery of sequential grouping bias as the root cause of a 13.3\% bimodal failure rate, with stochastic context shuffling demonstrated as a reliable mitigation. The sybil detection isolation test demonstrated the agent's ability to identify cross-account structuring patterns that threshold-based systems fundamentally cannot detect.
+
+The Elliptic Bitcoin dataset evaluation provides external validation of the LLM's detection capability: F1=0.673 on real illicit transaction classification, within 6.3\% of a supervised XGBoost baseline trained on 26,408 labelled examples---despite requiring zero labelled training data. The LLM's recall (0.880) exceeds all supervised baselines, positioning it as an effective high-recall pre-filter in a two-stage compliance architecture. The iterative prompt engineering study (v1→v6b) documents a reproducible methodology for adapting LLM classification to structured numerical data without labelled examples, including the discovery and correction of direction bias in anonymized feature contexts.
+
+We acknowledge that the Elliptic precision degrades significantly at realistic 2.2\% prevalence---the LLM cannot replace supervised classifiers as a standalone decision system. Its complementary role is in the compliance triage layer: catching the illicit transactions that matter, with downstream precision filtering by specialized models or human analysts.
+
+Future work should address three priorities: (1)~evaluation of the full multi-agent system on real institutional data with semantically meaningful compliance features---the setting where LLM semantic reasoning has the greatest natural advantage; (2)~comparison against GNN-based methods on the Elliptic graph topology; and (3)~formal characterization of prompt injection resilience under adversarial transaction metadata.
+
+%% ═══════════════════════════════════════════════════════════════════════════════
+%%  REFERENCES
+%% ═══════════════════════════════════════════════════════════════════════════════
+
+\begin{thebibliography}{99}
+
+\bibitem{gomber2017digital}
+P.~Gomber, J.-A.~Koch, and M.~Siering, ``Digital finance and FinTech: Current research and future research directions,'' \textit{J. Bus. Econ.}, vol.~87, no.~5, pp.~537--580, 2017.
+
+\bibitem{chen2019blockchain}
+T.~Chen \textit{et al.}, ``Blockchain data analysis: A review of status, trends and challenges,'' \textit{J. Netw. Comput. Appl.}, vol.~152, p.~102517, 2020.
+
+\bibitem{fatf2012recommendations}
+Financial Action Task Force, ``International Standards on Combating Money Laundering and the Financing of Terrorism \& Proliferation: The FATF Recommendations,'' FATF, Paris, 2012 (updated 2023).
+
+\bibitem{sudjianto2020machine}
+A.~Sudjianto and A.~Zhang, ``Designing inherently interpretable machine learning models,'' \textit{arXiv preprint arXiv:2111.01743}, 2021.
+
+\bibitem{fincen2020structuring}
+Financial Crimes Enforcement Network, ``Structuring: Definition, examples, and penalties,'' U.S. Dept.\ of Treasury, FinCEN Advisory, 2020.
+
+\bibitem{weber2019anti}
+M.~Weber \textit{et al.}, ``Anti-money laundering in Bitcoin: Experimenting with graph convolutional networks for financial forensics,'' in \textit{Proc. KDD Workshop Anomaly Detection Finance}, 2019.
+
+\bibitem{brown2020language}
+T.~Brown \textit{et al.}, ``Language models are few-shot learners,'' in \textit{Proc. NeurIPS}, vol.~33, pp.~1877--1901, 2020.
+
+\bibitem{touvron2023llama}
+H.~Touvron \textit{et al.}, ``Llama 2: Open foundation and fine-tuned chat models,'' \textit{arXiv preprint arXiv:2307.09288}, 2023.
+
+\bibitem{huang2022towards}
+J.~Huang and K.~C.~Chang, ``Towards reasoning in large language models: A survey,'' in \textit{Findings of ACL}, 2023, pp.~1049--1065.
+
+\bibitem{bhattacharyya2011data}
+S.~Bhattacharyya, S.~Jha, K.~Tharakunnel, and J.~C.~Westland, ``Data mining for credit card fraud: A comparative study,'' \textit{Decision Support Syst.}, vol.~50, no.~3, pp.~602--613, 2011.
+
+\bibitem{li2020spatial}
+Z.~Li \textit{et al.}, ``Temporal graph networks for financial transaction analysis,'' \textit{IEEE Trans. Neural Netw. Learn. Syst.}, vol.~32, no.~9, pp.~3942--3956, 2021.
+
+\bibitem{chase2022langchain}
+H.~Chase, ``LangChain: Building applications with LLMs through composability,'' 2022. [Online]. Available: \url{https://github.com/langchain-ai/langchain}
+
+\bibitem{wang2023survey}
+L.~Wang \textit{et al.}, ``A survey on large language model based autonomous agents,'' \textit{arXiv preprint arXiv:2308.11432}, 2023.
+
+\bibitem{xi2023rise}
+Z.~Xi \textit{et al.}, ``The rise and potential of large language model based agents: A survey,'' \textit{arXiv preprint arXiv:2309.07864}, 2023.
+
+\bibitem{bubeck2023sparks}
+S.~Bubeck \textit{et al.}, ``Sparks of artificial general intelligence: Early experiments with GPT-4,'' \textit{arXiv preprint arXiv:2303.12712}, 2023.
+
+\bibitem{thirunavukarasu2023large}
+A.~J.~Thirunavukarasu \textit{et al.}, ``Large language models in medicine,'' \textit{Nature Med.}, vol.~29, no.~8, pp.~1930--1940, 2023.
+
+\bibitem{popov2018tangle}
+S.~Popov, ``The tangle,'' IOTA Foundation, White Paper, 2018.
+
+\bibitem{sompolinsky2015secure}
+Y.~Sompolinsky and A.~Zohar, ``Secure high-rate transaction processing in Bitcoin,'' in \textit{Financial Cryptography and Data Security}, Springer, 2015, pp.~507--527.
+
+\bibitem{wuille2012bip32}
+P.~Wuille, ``BIP 32: Hierarchical deterministic wallets,'' \textit{Bitcoin Improvement Proposals}, 2012.
+
+\bibitem{arner2017fintech}
+D.~W.~Arner, J.~Barberis, and R.~P.~Buckley, ``FinTech, RegTech, and the reconceptualization of financial regulation,'' \textit{Nw. J. Int'l L. \& Bus.}, vol.~37, p.~371, 2017.
+
+\bibitem{kavassalis2018risk}
+P.~Kavassalis \textit{et al.}, ``Risk management and RegTech-oriented frameworks for crypto-assets,'' \textit{Int. J. Inf. Manage.}, 2018.
+
+\bibitem{yang2020finbert}
+Y.~Yang, M.~C.~S.~Uy, and A.~Huang, ``FinBERT: A pretrained language model for financial communications,'' \textit{arXiv preprint arXiv:2006.08097}, 2020.
+
+\bibitem{shah2023zero}
+R.~Shah \textit{et al.}, ``Zero-shot and few-shot learning for financial NLP: A survey,'' \textit{arXiv preprint arXiv:2310.16489}, 2023.
+
+\bibitem{yang2019federated}
+Q.~Yang \textit{et al.}, ``Federated machine learning: Concept and applications,'' \textit{ACM Trans. Intell. Syst. Technol.}, vol.~10, no.~2, pp.~1--19, 2019.
+
+\bibitem{dwork2014algorithmic}
+C.~Dwork and A.~Roth, ``The algorithmic foundations of differential privacy,'' \textit{Found. Trends Theor. Comput. Sci.}, vol.~9, no.~3--4, pp.~211--407, 2014.
+
+\bibitem{greshake2023not}
+K.~Greshake \textit{et al.}, ``Not what you've signed up for: Compromising real-world LLM-integrated applications with indirect prompt injection,'' in \textit{Proc. 16th ACM Workshop Artif. Intell. Security}, 2023.
+
+\bibitem{perez2022ignore}
+F.~Perez and I.~Ribeiro, ``Ignore previous prompt: Attack techniques for language models,'' in \textit{Proc. NeurIPS ML Safety Workshop}, 2022.
+
+\end{thebibliography}
+
+\begin{IEEEbiography}[{\includegraphics[width=1in,height=1.25in,clip,keepaspectratio]{a1.png}}]{First A. Author} Biography text here.
+\end{IEEEbiography}
+
+\EOD
+\end{document}

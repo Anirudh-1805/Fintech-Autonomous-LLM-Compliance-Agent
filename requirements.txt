@@ -1,0 +1,22 @@
+# ── LLM & Agent framework ─────────────────────────────────────────
+openai>=1.30.0               
+crewai>=0.55.0                
+langchain-openai>=0.1.20      
+langchain>=0.2.0              
+pydantic>=2.6.0               
+
+# ── ML baselines (Elliptic evaluation) ───────────────────────────
+xgboost>=2.0.0                
+scikit-learn>=1.4.0           
+shap>=0.45.0                  
+
+# ── Data processing ───────────────────────────────────────────────
+pandas>=2.1.0                 
+numpy>=1.26.0                 
+
+# ── Visualisation (figure generation) ────────────────────────────
+matplotlib>=3.8.0             
+
+# ── Environment & utilities ───────────────────────────────────────
+python-dotenv>=1.0.0          
+tqdm>=4.66.0                  
